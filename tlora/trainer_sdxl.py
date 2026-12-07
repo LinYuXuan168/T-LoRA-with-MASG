@@ -529,6 +529,30 @@ class TLoraTrainerSDXL(LoraTrainerSDXL):
     def __init__(self, config):
         super().__init__(config)
 
+    def setup_dataset(self):
+        super().setup_dataset()
+        self.spatial_gate_strength = getattr(self.config, "spatial_gate_strength", 0.0)
+        if not self.spatial_gate_strength:
+            return
+
+        subject = f"{self.config.placeholder_token} {self.config.class_name}"
+        prompt = BASE_PROMPT.format(subject)
+        tokenizers = (self.tokenizer, self.tokenizer_2)
+        positions = []
+        for tokenizer in tokenizers:
+            phrase = tokenizer(subject, add_special_tokens=False).input_ids
+            ids = tokenizer(prompt, truncation=True, max_length=tokenizer.model_max_length).input_ids
+            matches = [
+                start for start in range(1, len(ids) - len(phrase))
+                if ids[start:start + len(phrase)] == phrase
+            ]
+            if not phrase or len(matches) != 1:
+                raise ValueError(f"Spatial gating requires one complete subject phrase in {prompt!r}.")
+            positions.append(tuple(range(matches[0], matches[0] + len(phrase))))
+        if positions[0] != positions[1]:
+            raise ValueError(f"The SDXL tokenizers disagree on subject token positions in {prompt!r}.")
+        self.spatial_gate_token_indices = positions[0]
+
     def setup_exp_name(self, exp_idx):
         exp_name = "{0:0>5d}-{1}-{2}".format(
             exp_idx + 1,
@@ -607,14 +631,20 @@ class TLoraTrainerSDXL(LoraTrainerSDXL):
             "time_ids": add_time_ids,
             "text_embeds": pooled_encoder_hidden_states,
         }
+        attention_kwargs = {"sigma_mask": sigma_mask.detach().to(encoder_hidden_states.device)}
+        if self.spatial_gate_strength:
+            instance_count = latents.shape[0]
+            if self.config.with_prior_preservation:
+                instance_count //= 2
+            attention_kwargs["spatial_gate"] = (
+                self.spatial_gate_token_indices, self.spatial_gate_strength, instance_count,
+            )
         outputs = self.unet(
             noisy_latents,
             timesteps,
             encoder_hidden_states,
             added_cond_kwargs=unet_added_conditions,
-            cross_attention_kwargs={
-                "sigma_mask": sigma_mask.detach().to(encoder_hidden_states.device)
-            },
+            cross_attention_kwargs=attention_kwargs,
         ).sample
 
         if self.config.with_prior_preservation:

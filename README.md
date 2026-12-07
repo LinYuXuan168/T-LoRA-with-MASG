@@ -222,6 +222,18 @@ python inference.py \
 
 This command will generate images in the corresponding checkpoint folder.
 
+### Spatial gating during SD-XL training
+
+Add `--spatial_gate_strength=0.5` to the `train.py` command with
+`--trainer_class=sdxl_tlora` and `--trainer_type=ortho_lora` or `lora`.
+The default strength is `0.0`. Positive values up to `1.0` attenuate the
+cross-attention LoRA output residual where the subject tokens receive less
+attention. The gate has no trainable parameters. Class images used for prior
+preservation keep their original residual.
+
+Checkpoints use the existing format and can be loaded by `inference.py`
+for ungated generation.
+
 ## 🙏 Acknowledgements
 We sincerely thank the 🤗 [Huggingface](https://huggingface.co) community for their open-source code and contributions.
 

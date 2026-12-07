@@ -37,6 +37,33 @@ def _fused_attention(attn, query, key, value, attention_mask):
     return hidden.reshape(batch_heads, seq_len, head_dim)
 
 
+@torch.no_grad()
+def _spatial_gate_factors(attn, query, key, attention_mask, token_indices, strength, instance_count):
+    # Each chunk contains all text keys so the softmax denominator stays exact.
+    head_count = instance_count * attn.heads
+    instance_query = query[:head_count]
+    instance_key = key[:head_count]
+    if attention_mask is not None:
+        attention_mask = attention_mask[:head_count]
+
+    responses = []
+    for start in range(0, query.shape[1], 256):
+        end = start + 256
+        mask = attention_mask
+        if mask is not None and mask.shape[-2] != 1:
+            mask = mask[:, start:end, :]
+        probs = attn.get_attention_scores(instance_query[:, start:end], instance_key, mask)
+        subject_response = probs[:, :, token_indices].float().sum(dim=-1)
+        responses.append(subject_response.unflatten(0, (instance_count, attn.heads)).mean(dim=1))
+
+    response = torch.cat(responses, dim=1)
+    low = response.amin(dim=1, keepdim=True)
+    spread = response.amax(dim=1, keepdim=True) - low
+    foreground = (response - low) / spread.clamp_min(1e-6)
+    foreground = torch.where(spread > 1e-6, foreground, 1.0)
+    return (1.0 - strength * (1.0 - foreground)).unsqueeze(-1)
+
+
 lora_prosessors = ClassRegistry()
 lora_linear_layers = ClassRegistry()
 
@@ -279,8 +306,10 @@ class LoRACrossAttnProcessor(nn.Module):
         attention_mask=None,
         scale=1.0,
         sigma_mask=None,
+        spatial_gate=None,
     ):
         batch_size, sequence_length, _ = hidden_states.shape
+        is_cross_attention = encoder_hidden_states is not None
         attention_mask = attn.prepare_attention_mask(
             attention_mask, sequence_length, batch_size
         )
@@ -311,9 +340,16 @@ class LoRACrossAttnProcessor(nn.Module):
         hidden_states = attn.batch_to_head_dim(hidden_states)
 
         # linear proj
-        hidden_states = attn.to_out[0](hidden_states) + scale * self.to_out_lora(
-            hidden_states, sigma_mask
-        )
+        delta = self.to_out_lora(hidden_states, sigma_mask)
+        if spatial_gate is not None and is_cross_attention:
+            token_indices, strength, instance_count = spatial_gate
+            if strength:
+                factors = _spatial_gate_factors(
+                    attn, query, key, attention_mask, token_indices, strength, instance_count
+                )
+                instances = delta[:instance_count] * factors.to(dtype=delta.dtype)
+                delta = torch.cat((instances, delta[instance_count:]), dim=0)
+        hidden_states = attn.to_out[0](hidden_states) + scale * delta
         # dropout
         hidden_states = attn.to_out[1](hidden_states)
 

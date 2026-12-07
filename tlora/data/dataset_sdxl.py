@@ -220,7 +220,7 @@ def collate_fn(examples, with_prior_preservation=False):
 
     batch = {
         "input_ids": input_ids,
-        "input_ids_2": input_ids_2,
+        "input_ids_2": torch.cat(input_ids_2, dim=0),
         "pixel_values": pixel_values,
         "original_sizes": original_sizes,
         "crop_top_lefts": crop_top_lefts

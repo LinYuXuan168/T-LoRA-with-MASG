@@ -43,6 +43,10 @@ def parse_args():
     parser.add_argument("--min_rank", type=int, default=1)
     parser.add_argument("--sig_type", type=str, required=False, default="last", choices=["principal", "last", "middle"])
     parser.add_argument("--alpha_rank_scale", type=float, default=1.0)
+    parser.add_argument(
+        "--spatial_gate_strength", type=float, default=0.0,
+        help="Maximum attenuation of the SDXL T-LoRA output residual at training time.",
+    )
 
     parser.add_argument("--learning_rate", type=float, default=1e-4, help="Initial learning rate (after the potential warmup period) to use.")
     parser.add_argument("--adam_beta1", type=float, default=0.9, help="The beta1 parameter for the Adam optimizer.")
@@ -53,6 +57,12 @@ def parse_args():
     parser.add_argument("--one_image", type=str, default=None)
 
     args = parser.parse_args()
+    if not 0.0 <= args.spatial_gate_strength <= 1.0:
+        parser.error("--spatial_gate_strength must be in [0, 1]")
+    if args.spatial_gate_strength and (
+        args.trainer_class != "sdxl_tlora" or args.trainer_type not in {"lora", "ortho_lora"}
+    ):
+        parser.error("--spatial_gate_strength requires sdxl_tlora with lora or ortho_lora")
     args.argv = [sys.executable] + sys.argv
 
     return args
