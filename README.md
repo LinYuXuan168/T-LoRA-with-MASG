@@ -1,253 +1,159 @@
-# T-LoRA: Single Image Diffusion Model Customization Without Overfitting
+# T-LoRA with Spatial Attention Gating
 
-<a href="https://arxiv.org/abs/2507.05964"><img src="https://img.shields.io/badge/arXiv-2502.06606-b31b1b.svg" height=22.5></a><!-- <a href="https://arxiv.org/abs/2502.06606"><img src="https://img.shields.io/badge/arXiv-2502.06606-b31b1b.svg" height=22.5></a> -->
-<a href="https://controlgenai.github.io/T-LoRA/"><img src="https://img.shields.io/badge/Project-Website-blue" height=22.5><a>
-[![License](https://img.shields.io/github/license/AIRI-Institute/al_toolbox)](./LICENSE)
+This repository extends T-LoRA for single-image subject customization with Stable Diffusion XL (SDXL). You can enable spatial attention gating during training, apply it to an existing T-LoRA checkpoint at inference, or evaluate both together. [Upstream T-LoRA](https://github.com/ControlGenAI/T-LoRA) · [Paper](https://arxiv.org/abs/2507.05964)
 
->While diffusion model fine-tuning offers a powerful approach for customizing pre-trained models to generate specific objects, it frequently suffers from overfitting when training samples are limited, compromising both generalization capability and output diversity. This paper tackles the challenging yet most impactful task of adapting a diffusion model using just a single concept image, as single-image customization holds the greatest practical potential. We introduce T-LoRA, a Timestep-Dependent Low-Rank Adaptation framework specifically designed for diffusion model personalization. In our work we show that higher diffusion timesteps are more prone to overfitting than lower ones, necessitating a timestep-sensitive fine-tuning strategy. T-LoRA incorporates two key innovations: (1) a dynamic fine-tuning strategy that adjusts rank-constrained updates based on diffusion timesteps, and (2) a weight parametrization technique that ensures independence between adapter components through orthogonal initialization. Extensive experiments show that T-LoRA and its individual components outperform standard LoRA and other diffusion model personalization techniques. They achieve a superior balance between concept fidelity and text alignment, highlighting the potential of T-LoRA in data-limited and resource-constrained scenarios.
->
+T-LoRA varies the active adapter rank across diffusion timesteps. Spatial gating adds a per-position scale to the LoRA output residual in cross-attention. It sums the attention probabilities for the subject phrase, averages across heads, and normalizes across image positions. With a strength of `0.5`, the scale ranges from `0.5` at the lowest response to `1.0` at the highest. A flat response uses a scale of `1.0`.
 
+During training, the gate is computed independently for each subject image and detached from the gradient graph. Class images used for prior preservation bypass the gate. The gate adds no trainable parameters, and the adapter retains the original T-LoRA checkpoint format.
 
+## Set up SDXL
 
-## 📌 Updates
-- [21/04/2026] 🧩 **PEFT branch released** — T-LoRA reimplemented on 🤗 [PEFT](https://github.com/huggingface/peft) + 🤗 [Diffusers](https://github.com/huggingface/diffusers), with built-in multi-adapter support and a [LoRAShop](https://github.com/gemlab-vt/LoRAShop) integration for multi-concept generation. See the [`peft` branch](https://github.com/ControlGenAI/T-LoRA/tree/peft).
-- [04/02/2026] 🚀 T-LoRA on FLUX.1-dev release
-- [08/11/2025] 🎉 T-LoRA accepted to AAAI 2026
-- [08/07/2025] 🔥 T-LoRA release
-
-## 🧩 T-LoRA now on PEFT
-
-T-LoRA is now also available as a native 🤗 [PEFT](https://github.com/huggingface/peft) + 🤗 [Diffusers](https://github.com/huggingface/diffusers) implementation — with built-in multi-adapter support and a ready-to-use [LoRAShop](https://github.com/gemlab-vt/LoRAShop) integration for **multi-concept generation** on FLUX.1-dev — all in the [`peft`](https://github.com/ControlGenAI/T-LoRA/tree/peft) branch.
-
-
-Highlights:
-
-- **PEFT-native adapters** (safetensors + metadata), plug-and-play with any Diffusers pipeline via a single `enable_timestep_hook(...)` call.
-- **Multi-adapter support** — load, switch or combine several T-LoRA adapters at inference time.
-- **LoRAShop integration out of the box** — generate images featuring multiple custom concepts in a single denoising pass.
-- **FLUX.1-dev** and **SD-XL** training scripts adapted from the official 🤗 Diffusers DreamBooth examples.
+The SDXL commands below use Bash on Linux with a CUDA-capable NVIDIA GPU. This setup uses the dependency versions from the SDXL smoke run. The repository also includes the upstream Conda environment export in [tlora_env.yml](tlora_env.yml).
 
 ```bash
-git clone https://github.com/ControlGenAI/T-LoRA.git -b peft
+git clone https://github.com/LinYuXuan168/T-LoRA-with-MASG.git
+cd T-LoRA-with-MASG
+
+conda create -y -n tlora-sdxl python=3.10 pip
+conda activate tlora-sdxl
+
+python -m pip install torch==2.2.2 torchvision==0.17.2 \
+  --index-url https://download.pytorch.org/whl/cu121
+python -m pip install numpy==1.26.4 huggingface-hub==0.20.3 \
+  diffusers==0.25.1 transformers==4.37.1 accelerate==0.27.2 \
+  wandb==0.16.6 safetensors==0.4.4 Pillow==10.2.0 \
+  PyYAML==6.0.1 ftfy==6.3.1 tqdm==4.65.0
 ```
 
-Full details and examples: [`peft` branch README](https://github.com/ControlGenAI/T-LoRA/tree/peft#readme).
+The scripts load SDXL Base and the fixed SDXL VAE from Hugging Face. You can also pass a local SDXL model directory to `--pretrained_model_name_or_path`. Make the VAE available in the Hugging Face cache if running offline.
 
----
+## Train on one image
 
-Example images are available in the [upstream repository](https://github.com/ControlGenAI/T-LoRA/tree/main/dog_example). Supply your own local image directory when running the examples.
-
-## 📌 Prerequisites
-
-To run our method, please ensure you meet the following hardware and software requirements:
-- Operating System: Linux
-- NVIDIA GPU + CUDA CuDNN
-- Conda 24.1.0+ or Python 3.11+
-
-🤗 [Diffusers](https://github.com/huggingface/diffusers) library is used as the foundation for our method implementation.
-
-
-## T-LoRA on FLUX.1-dev
-
-The extended version of our paper includes additional results for the FLUX.1-dev model. [Here](https://github.com/ControlGenAI/T-LoRA/tree/main/flux) we provide code for this experiments. Below is an example demonstrating how to train T-LoRA and run inference with this model.
-
-
-### 📌 Setup
-
-* Clone this repo:
-```bash
-git clone https://github.com/ControlGenAI/T-LoRA.git
-cd T-LoRA/flux
-```
-
-* Install requirements
-```bash
-pip install -r requirements.txt
-```
-
-### Training
-
-You can launch T-LoRA training with the dog-example sourced from [DreamBooth Dataset](https://github.com/google/dreambooth):
+Set `INSTANCE_DIR` to the directory containing your training image and replace `02.jpg` with its filename. For the example dog, use the [upstream sample directory](https://github.com/ControlGenAI/T-LoRA/tree/main/dog_example). The following run uses one optimizer update at 256 × 256 to check the training path.
 
 ```bash
+INSTANCE_DIR="/absolute/path/to/dog-images"
+mkdir -p ../tlora-runs
+RUN_ROOT="$(mktemp -d ../tlora-runs/sdxl-dog-XXXXXX)"
 
-export MODEL_NAME="black-forest-labs/FLUX.1-dev"
-export INSTANCE_DIR="dog_example"
-export OUTPUT_DIR="trained-flux-tlora_dog"
+python train.py \
+  --pretrained_model_name_or_path stabilityai/stable-diffusion-xl-base-1.0 \
+  --train_data_dir "$INSTANCE_DIR" \
+  --output_dir "$RUN_ROOT" \
+  --one_image 02.jpg \
+  --class_name dog \
+  --placeholder_token sks \
+  --trainer_class sdxl_tlora \
+  --trainer_type lora \
+  --mixed_precision bf16 \
+  --resolution 256 \
+  --train_batch_size 1 \
+  --dataloader_num_workers 0 \
+  --num_train_epochs 1 \
+  --lora_rank 4 \
+  --min_rank 2 \
+  --spatial_gate_strength 0.5 \
+  --seed 0
 
-accelerate launch run.py \
-  --pretrained_model_name_or_path=$MODEL_NAME \
-  --train_data_dir=$INSTANCE_DIR \
-  --output_dir=$OUTPUT_DIR \
-  --mask_dir=None \ # provide a path to subject mask dir if you want masked loss
-  --class_name="dog" \
-  --placeholder_token="sks" \
-  --max_train_steps=1000 \
-  --checkpointing_steps=100 \
-  --validation_prompt="a {0} in the jungle#a {0} in a cozy living room" \
-  --one_image="02.jpg" \ # remove if you prefer full dataset training
-  --tlora \
-  --rank=32 \
-  --min_rank=1 \
+RUN_DIR="$(find "$RUN_ROOT" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+CHECKPOINT=1
 ```
 
-We are utilizing the following flags in the command mentioned above
+The run directory contains `logs/hparams.yml` and `checkpoint-1/pytorch_lora_weights.safetensors`. The configuration records the training gate strength. For a matched training control, repeat with the same image, seed, and options and set `--spatial_gate_strength 0` in a fresh output directory.
 
-* `mask_dir` here you can provide a folder with the target image masks to further disentangle the subject from the background. Masks can be obtained via [this code](https://github.com/fenghora/personalize-anything/tree/main/scripts). Mask filenames must match their corresponding image filenames. This is recommended for fine-tuning for people.
-* `validation_prompts` - this flag allows you to specify a string of validation prompts separated by #, enabling the script to perform several validation inference runs.
-* `one_image="00.jpg"`- this flag initiates training using a single selected image. Remove this flag if you prefer to train on the full dataset.
+For a longer single-image run, you can use `--trainer_type ortho_lora`, `--resolution 1024`, `--num_train_epochs 800`, `--checkpointing_steps 100`, `--lora_rank 64`, and `--min_rank 32`. Set `CHECKPOINT=800` after that run. The training loop takes one optimizer step per value counted by `--num_train_epochs`. The one-step smoke test verifies checkpoint creation and loading. Image-quality gains and the training memory cost at 1024 × 1024 still need evaluation.
 
-The optimal number of training steps may vary depending on the specific concept.
+## Generate images and compare inference modes
 
+### Standard T-LoRA inference
 
-After the training you will obtain the experiment folder in the following structure:
-
-```
-trained-tlora_dog
-└───*****-****-dog_example_tlora32
-    └───checkpoint-100
-        └───lora.pt
-    └───checkpoint-200
-    │   ...
-    │
-    └───logs
-        └───hparams.yml
-
-```
-
-### Inference
+Use any SDXL checkpoint produced by the trainer. This entry point generates with standard T-LoRA inference even when the adapter was trained with spatial gating. In each prompt, `{0}` expands to the subject phrase, such as `sks dog`. Separate prompts with `#`.
 
 ```bash
+python inference.py \
+  --config_path "$RUN_DIR/logs/hparams.yml" \
+  --checkpoint_idx "$CHECKPOINT" \
+  --prompts 'a photo of {0} in the snow#a photo of {0} in a forest' \
+  --num_images_per_prompt 1 \
+  --num_inference_steps 25 \
+  --guidance_scale 5.0 \
+  --seed 0
+```
 
-export EXP_PATH="trained-tlora_dog/*****-****-dog_example_tlora32"
+Images are written under `checkpoint-<N>/samples/` in the run directory.
+
+### Spatial-gate comparison
+
+Run the comparison with the same checkpoint, prompt, and initial noise across all three modes. Use `{subject}` exactly once in each `--prompt`. The destination directory must be new. The example uses three denoising steps at 256 × 256 for a quick check. Increase `--steps` and `--size` for a full comparison.
+
+```bash
+python tlora-spatial-attention-gate/run.py \
+  --tlora-repo . \
+  --config "$RUN_DIR/logs/hparams.yml" \
+  --checkpoint-dir "$RUN_DIR/checkpoint-$CHECKPOINT" \
+  --output-dir "$RUN_DIR/gate-comparison" \
+  --prompt 'a photo of {subject} in the snow' \
+  --seeds 0 \
+  --steps 3 \
+  --size 256 \
+  --guidance-scale 5.0 \
+  --strength 0.5
+```
+
+| Mode | Inference behavior |
+| --- | --- |
+| `baseline` | Standard T-LoRA |
+| `global` | Uniform spatial scaling using the mean gate recorded for each corresponding layer and denoising step |
+| `spatial` | Per-position scaling using subject-token attention |
+
+Each prompt and seed gets three images, a side-by-side `comparison.png`, and `case.json` with gate statistics. The output root also contains `run.json` with the generation settings. The inference gate processes one image at a time and requires that both SDXL tokenizers locate the same subject token positions.
+
+Compare `spatial` with `global` to assess the effect of spatial placement at matched mean gate strength. These two modes both use explicit cross-attention scores. The baseline uses PyTorch SDPA, so comparisons with it also include any numerical differences between the attention paths. To study training-time gating, run the same comparison for the gated-training checkpoint and its training control.
+
+The CPU smoke test uses tiny models to check gate replay, CFG branch handling, and zero-strength agreement.
+
+```bash
+python tlora-spatial-attention-gate/smoke_test.py .
+```
+
+## Upstream FLUX and PEFT implementations
+
+The `flux/` directory contains the upstream FLUX.1-dev T-LoRA implementation. Run it in a separate Python environment with CUDA PyTorch and torchvision. The install command below uses the existing dependency filename and maps its `yaml` entry to the PyYAML package.
+
+```bash
+cd flux
+python -m pip install -r <(sed 's/^yaml$/PyYAML/' requirments.txt)
+
+python run.py \
+  --pretrained_model_name_or_path black-forest-labs/FLUX.1-dev \
+  --instance_data_dir /absolute/path/to/dog-images \
+  --output_dir ../../tlora-runs/flux-dog \
+  --class_name dog \
+  --placeholder_token sks \
+  --one_image 02.jpg \
+  --tlora --rank 32 --min_rank 1 \
+  --max_train_steps 1000 --checkpointing_steps 100
 
 python run_inference.py \
-  --exp=$EXP_PATH \
-  --checkpoint_idx=800 \
-  --prompts="a {0} riding a bike#a {0} dressed as a ballerina#a {0} dressed in a superhero cape, soaring through the skies above a bustling city during a sunset" \  # a string of prompts separated by #
+  --exp /absolute/path/to/the/flux-experiment \
+  --checkpoint_idx 800 \
+  --prompts 'a photo of {0} in the snow'
 ```
 
-This command will generate images in the corresponding checkpoint folder.
+FLUX saves `lora.pt` in each checkpoint directory. For PEFT adapters and LoRAShop multi-concept generation, see the separate [upstream PEFT branch](https://github.com/ControlGenAI/T-LoRA/tree/peft).
 
-## T-LoRA on SD-XL
-Below is an example demonstrating how to train T-LoRA and run inference with SD-XL.
-### 📌 Setup
+## Citation and license
 
-* Clone this repo:
-```bash
-git clone https://github.com/ControlGenAI/T-LoRA.git
-cd T-LoRA
-```
+The original T-LoRA work is by Vera Soboleva, Aibek Alanov, Andrey Kuznetsov, and Konstantin Sobolev. The upstream source is distributed under the [MIT License](LICENSE).
 
-* Setup the environment. Conda environment `tlora` will be created and you can use it.
-```bash
-conda env create -f tlora_env.yml
-conda activate tlora
-```
-
-### 📌 Training
-
-You can launch T-LoRA training with the dog-example sourced from [DreamBooth Dataset](https://github.com/google/dreambooth):
-
-```bash
-
-export MODEL_NAME="stabilityai/stable-diffusion-xl-base-1.0"
-export INSTANCE_DIR="dog_example"
-export OUTPUT_DIR="trained-tlora_dog"
-export API_KEY="your-wandb-api-key"
-
-accelerate launch train.py \
-  --pretrained_model_name_or_path=$MODEL_NAME \
-  --train_data_dir=$INSTANCE_DIR \
-  --output_dir=$OUTPUT_DIR \
-  --mixed_precision="no" \
-  --trainer_type="ortho_lora" \  # choose "lora" in case you want to train Vanilla T-LoRA
-  --trainer_class="sdxl_tlora" \
-  --num_train_epochs=800 \
-  --checkpointing_steps=100 \
-  --resolution=1024 \
-  --wandb_api_key=$API_KEY \  # remove if you prefer not to log during training 
-  --validation_prompts="a {0} lying in the bed#a {0} swimming#a {0} dressed as a ballerina" \  # a string of prompts separated by #
-  --num_val_imgs_per_prompt=3 \
-  --placeholder_token="sks" \
-  --class_name="dog" \
-  --seed=0 \
-  --lora_rank=64 \
-  --min_rank=32 \
-  --sig_type="last" \
-  --one_image="02.jpg" \ # remove if you prefer full dataset training
-```
-
-We are utilizing the following flags in the command mentioned above
-
-* `wandb_api_key=$API_KEY` will ensure the training runs are tracked on [Weights and Biases](https://wandb.ai/site). To use it, make sure to install Weights and Biases with `pip install wandb` and provide your API key as an argument.
-* `validation_prompts` - this flag allows you to specify a string of validation prompts separated by #, enabling the script to perform several validation inference runs.
-* use `trainer_type="ortho_lora"` if you prefer to train T-LoRA and `trainer_type="lora"` in case you want to train Vanilla T-LoRA. `sig_type="last"` flag ensures that training starts from weights initialized with the last singular values of the matrices.
-* `one_image="00.jpg"`- this flag initiates training using a single selected image. Remove this flag if you prefer to train on the full dataset.
-
-The optimal number of training steps may vary depending on the specific concept.
-We conducted our experiments using a single GPU setup on the Nvidia Н100. Training each individual model is expected to take approximately 30 minutes.
-
-
-After the training you will obtain the experiment folder in the following structure:
-
-```
-trained-tlora_dog
-└───*****-****-dog_example_tortho_lora64
-    └───checkpoint-100
-        └───pytorch_lora_weights.safetensors
-    └───checkpoint-200
-    │   ...
-    │
-    └───logs
-        └───hparams.yml
-
-```
-### 📌 Inference
-
-```bash
-
-export CONFIG_PATH="trained-tlora_dog/*****-****-dog_example_tortho_lora64/logs/hparams.yml"
-
-python inference.py \
-  --config_path=$CONFIG_PATH \
-  --checkpoint_idx=800 \
-  --guidance_scale=5.0 \
-  --num_inference_steps=25 \
-  --prompts="a {0} riding a bike#a {0} dressed as a ballerina#a {0} dressed in a superhero cape, soaring through the skies above a bustling city during a sunset" \  # a string of prompts separated by #
-  --num_images_per_prompt=5 \
-  --version=0 \
-  --seed=0 \
-```
-
-This command will generate images in the corresponding checkpoint folder.
-
-### Spatial gating during SD-XL training
-
-Add `--spatial_gate_strength=0.5` to the `train.py` command with
-`--trainer_class=sdxl_tlora` and `--trainer_type=ortho_lora` or `lora`.
-The default strength is `0.0`. Positive values up to `1.0` attenuate the
-cross-attention LoRA output residual where the subject tokens receive less
-attention. The gate has no trainable parameters. Class images used for prior
-preservation keep their original residual.
-
-Checkpoints use the existing format and can be loaded by `inference.py`
-for ungated generation.
-
-## 🙏 Acknowledgements
-We sincerely thank the 🤗 [Huggingface](https://huggingface.co) community for their open-source code and contributions.
-
-## 📌 Citation
-
-If our work assists your research, feel free to give us a star ⭐ and cite us using:
-```
+```bibtex
 @misc{soboleva2025tlorasingleimagediffusion,
-      title={T-LoRA: Single Image Diffusion Model Customization Without Overfitting}, 
-      author={Vera Soboleva and Aibek Alanov and Andrey Kuznetsov and Konstantin Sobolev},
-      year={2025},
-      eprint={2507.05964},
-      archivePrefix={arXiv},
-      primaryClass={cs.CV},
-      url={https://arxiv.org/abs/2507.05964}, 
+  title         = {T-LoRA: Single Image Diffusion Model Customization Without Overfitting},
+  author        = {Vera Soboleva and Aibek Alanov and Andrey Kuznetsov and Konstantin Sobolev},
+  year          = {2025},
+  eprint        = {2507.05964},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CV},
+  url           = {https://arxiv.org/abs/2507.05964}
 }
 ```
